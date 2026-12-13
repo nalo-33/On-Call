@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
+import { supabase } from './supabaseClient.js';
 import {
   Activity, MessageSquare, Timer, Trees, Brain, Trophy, FolderOpen, Shield, Megaphone,
   UserRound, LogOut, Sun, Moon, Play, Pause, RotateCcw, Send, Plus, Trash2, Download, Lock, Check, Clock,
@@ -127,17 +128,6 @@ const writeStore = (key, value) => {
     /* storage unavailable: data lasts until the page closes */
   }
 };
-
-async function hashPassword(email, password) {
-  const text = `${email}:${password}`;
-  if (window.crypto?.subtle) {
-    const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  let h = 5381;
-  for (const ch of text) h = (h * 33) ^ ch.charCodeAt(0);
-  return String(h >>> 0);
-}
 
 // ===================== STYLE =====================
 const CSS = `
@@ -669,23 +659,33 @@ function Login({ db, patch, onLogin, L }) {
     e.preventDefault();
     setError('');
     const email = form.email.trim().toLowerCase();
+    if (!supabase) return setError(L('Supabase is not configured yet. Please contact the site manager.', 'قاعدة البيانات غير مربوطة بعد. تواصل مع إدارة الموقع.'));
     if (form.password.length < 6) return setError(L('Password needs at least 6 characters.', 'كلمة المرور 6 أحرف على الأقل.'));
-    const hash = await hashPassword(email, form.password);
-    const found = db.users.find((u) => u.email === email);
-    if (mode === 'login') {
-      if (!found || found.hash !== hash) return setError(L('Wrong email or password. New here? Create an account.', 'البريد أو كلمة المرور خطأ. جديد؟ أنشئ حساباً.'));
-      if (found.banned) return setError(L('This account is blocked.', 'هذا الحساب محظور.'));
-      return onLogin(found.id);
+    try {
+      if (mode === 'login') {
+        const { error } = await supabase.auth.signInWithPassword({ email, password: form.password });
+        if (error) throw error;
+        return;
+      }
+      if (!form.name.trim()) return setError(L('Enter your name.', 'اكتب اسمك.'));
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password: form.password,
+        options: { data: { display_name: form.name.trim() } },
+      });
+      if (error) throw error;
+      if (data.user && data.session) {
+        const { error: profileError } = await supabase.from('profiles').update({
+          display_name: form.name.trim(), study_year: form.year, city_id: form.cityId,
+        }).eq('id', data.user.id);
+        if (profileError) throw profileError;
+      } else {
+        setError(L('Check your email to confirm your account, then sign in.', 'تحقق من بريدك الإلكتروني لتأكيد الحساب، ثم سجّل الدخول.'));
+      }
+    } catch (err) {
+      const message = err?.message || 'Authentication failed';
+      setError(message);
     }
-    if (found) return setError(L('This email already has an account.', 'هذا البريد مسجل مسبقاً.'));
-    if (!form.name.trim()) return setError(L('Enter your name.', 'اكتب اسمك.'));
-    const user = {
-      id: uid(), name: form.name.trim(), email, hash, year: form.year, cityId: form.cityId, petId: 'cat', petName: '', food: 2, water: 3,
-      roleIds: ['student'], points: 0, minutes: 0, trees: [], answered: [],
-      treeId: 'sakura', landId: 'meadow', ownedTrees: [], ownedLands: [],
-    };
-    patch('users', (users) => [...users, user]);
-    onLogin(user.id);
   };
 
   return (
@@ -743,13 +743,92 @@ function Login({ db, patch, onLogin, L }) {
 // ===================== APP =====================
 export default function App() {
   const [db, setDb] = useState(loadDb);
-  const [sessionId, setSessionId] = useState(() => readStore(`${STORE_KEY}-session`, null));
+  const [sessionId, setSessionId] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [lang, setLang] = useState('MIX');
   const [dark, setDark] = useState(true);
   const [tab, setTab] = useState('home');
 
   useEffect(() => writeStore(STORE_KEY, db), [db]);
-  useEffect(() => writeStore(`${STORE_KEY}-session`, sessionId), [sessionId]);
+
+  useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return; }
+    let alive = true;
+    const loadProfile = async (authUser) => {
+      if (!authUser) { if (alive) { setSessionId(null); setAuthLoading(false); } return; }
+      const { data, error } = await supabase.from('profiles').select('*').eq('id', authUser.id).single();
+      if (!alive) return;
+      if (error || !data) {
+        console.error('Unable to load OnCall profile:', error);
+        setSessionId(null); setAuthLoading(false); return;
+      }
+      const profileUser = {
+        id: data.id, name: data.display_name || authUser.email?.split('@')[0] || 'Student', email: authUser.email,
+        year: data.study_year || 'Year 1', cityId: data.city_id || 'riyadh', petId: data.pet_id || 'cat',
+        petName: data.pet_name || '', food: data.food ?? 2, water: data.water ?? 3, roleIds: [],
+        points: data.points ?? 0, minutes: data.study_minutes ?? 0, trees: data.trees || [],
+        answered: data.answered || [], treeId: data.tree_id || 'sakura', landId: data.land_id || 'meadow',
+        ownedTrees: data.owned_trees || [], ownedLands: data.owned_lands || [], banned: false,
+      };
+      setDb((current) => ({ ...current, users: [...current.users.filter((u) => u.id !== authUser.id), profileUser] }));
+      setSessionId(authUser.id);
+      setAuthLoading(false);
+    };
+    supabase.auth.getSession().then(({ data }) => loadProfile(data.session?.user || null));
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      Promise.resolve().then(() => loadProfile(session?.user || null));
+    });
+    return () => { alive = false; listener.subscription.unsubscribe(); };
+  }, []);
+
+  // Load shared content after authentication and keep chat/announcements live.
+  useEffect(() => {
+    if (!supabase || !sessionId) return;
+    let alive = true;
+    const loadShared = async () => {
+      const [groupsRes, announcementsRes, messagesRes, directRes, profilesRes] = await Promise.all([
+        supabase.from('study_groups').select('*').order('created_at', { ascending: true }),
+        supabase.from('announcements').select('*').order('created_at', { ascending: false }),
+        supabase.from('chat_messages').select('*').order('created_at', { ascending: true }).limit(500),
+        supabase.from('direct_messages').select('*').order('created_at', { ascending: true }).limit(500),
+        supabase.from('profiles').select('id,display_name,study_year,city_id,points,study_minutes,pet_id,pet_name,food,water,tree_id,land_id,answered,trees,owned_trees,owned_lands'),
+      ]);
+      if (!alive) return;
+      if (groupsRes.error) console.error('Groups load failed:', groupsRes.error);
+      if (announcementsRes.error) console.error('Announcements load failed:', announcementsRes.error);
+      if (messagesRes.error) console.error('Messages load failed:', messagesRes.error);
+      if (directRes.error) console.error('Direct messages load failed:', directRes.error);
+      if (profilesRes.error) console.error('Profiles load failed:', profilesRes.error);
+      setDb((current) => {
+        const users = (profilesRes.data || []).map((x) => {
+          const old = current.users.find((u) => u.id === x.id) || {};
+          return { ...old, id: x.id, name: x.display_name || old.name || 'Student', email: old.email || '', year: x.study_year || 'Year 1', cityId: x.city_id || 'riyadh', points: x.points || 0, minutes: x.study_minutes || 0, petId: x.pet_id || 'cat', petName: x.pet_name || '', food: x.food ?? 2, water: x.water ?? 3, treeId: x.tree_id || 'sakura', landId: x.land_id || 'meadow', answered: x.answered || [], trees: x.trees || [], ownedTrees: x.owned_trees || [], ownedLands: x.owned_lands || [], roleIds: old.roleIds || [], banned: false };
+        });
+        const groups = (groupsRes.data || []).map((g) => ({ id: g.id, name: g.name, year: g.study_year || 'All Years', createdBy: g.created_by }));
+        const announcements = (announcementsRes.data || []).map((a) => ({ id: a.id, title: a.title, body: a.body, year: a.study_year || 'All Years', author: a.author_name || 'Manager' }));
+        const messages = {};
+        for (const m of messagesRes.data || []) {
+          const item = { id: m.id, userId: m.user_id, text: m.message, time: new Date(m.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Riyadh' }) };
+          (messages[m.group_id] ||= []).push(item);
+        }
+        for (const m of directRes.data || []) {
+          const dmKey = `dm:${[m.sender_id, m.recipient_id].sort().join(':')}`;
+          const item = { id: m.id, userId: m.sender_id, text: m.message, time: new Date(m.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Riyadh' }) };
+          (messages[dmKey] ||= []).push(item);
+        }
+        return { ...current, users, groups, announcements, messages };
+      });
+    };
+    loadShared();
+    const channel = supabase.channel(`oncall-shared-${sessionId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_messages' }, loadShared)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages' }, loadShared)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'study_groups' }, loadShared)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, loadShared)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, loadShared)
+      .subscribe();
+    return () => { alive = false; supabase.removeChannel(channel); };
+  }, [sessionId]);
 
   const patch = (key, fn) => setDb((d) => ({ ...d, [key]: typeof fn === 'function' ? fn(d[key]) : fn }));
   const L = (en, ar) => (lang === 'EN' ? en : ar);
@@ -757,7 +836,29 @@ export default function App() {
   const me = db.users.find((u) => u.id === sessionId && !u.banned);
   const isManager = me?.email === MANAGER_EMAIL;
   const can = (perm) => isManager || !!me?.roleIds.some((r) => db.roles.find((x) => x.id === r)?.perms.includes(perm));
-  const updateUser = (id, fn) => patch('users', (users) => users.map((u) => (u.id === id ? { ...u, ...fn(u) } : u)));
+  const updateUser = (id, fn) => {
+    const currentUser = db.users.find((u) => u.id === id);
+    if (!currentUser) return;
+    const updated = { ...currentUser, ...fn(currentUser) };
+    patch('users', (users) => users.map((u) => (u.id === id ? updated : u)));
+    if (supabase && id === sessionId) {
+      const updatedAt = new Date().toISOString();
+      const profile = {
+        display_name: updated.name, study_year: updated.year, city_id: updated.cityId,
+        points: Math.max(0, Number(updated.points) || 0), study_minutes: Math.max(0, Number(updated.minutes) || 0),
+        pet_id: updated.petId || 'cat', pet_name: updated.petName || '', food: updated.food ?? 2,
+        water: updated.water ?? 3, tree_id: updated.treeId || 'sakura', land_id: updated.landId || 'meadow',
+        answered: updated.answered || [], trees: updated.trees || [],
+        owned_trees: updated.ownedTrees || [], owned_lands: updated.ownedLands || [], updated_at: updatedAt,
+      };
+      supabase.from('profiles').update(profile).eq('id', id).then(({ error }) => {
+        if (error) console.error('Profile save failed:', error);
+      });
+      supabase.from('study_stats').upsert({ user_id: id, points: profile.points, study_minutes: profile.study_minutes, updated_at: updatedAt }).then(({ error }) => {
+        if (error) console.error('Study stats save failed:', error);
+      });
+    }
+  };
 
   // ---------- timer ----------
   const [minutes, setMinutes] = useState(25);
@@ -842,7 +943,7 @@ export default function App() {
 
   // ---------- page state ----------
   const [ann, setAnn] = useState({ title: '', body: '', year: 'All Years' });
-  const [chatId, setChatId] = useState('general');
+  const [chatId, setChatId] = useState('00000000-0000-4000-8000-000000000001');
   const [msg, setMsg] = useState('');
   const [group, setGroup] = useState({ name: '', year: 'All Years' });
   const [file, setFile] = useState({ title: '', link: '', subject: '', category: 'Summary' });
@@ -862,8 +963,9 @@ export default function App() {
   const [adminTab, setAdminTab] = useState('curriculum');
   const [adminYear, setAdminYear] = useState('Year 1');
 
-  const signOut = () => {
+  const signOut = async () => {
     resetTimer();
+    if (supabase) await supabase.auth.signOut();
     setSessionId(null);
     setTab('home');
     setChatId('general');
@@ -886,6 +988,7 @@ export default function App() {
   );
 
   // Nothing from the app is rendered until the student signs in.
+  if (authLoading) return shell(<div className="card" style={{ textAlign: 'center' }}>Loading ON CALL…</div>);
   if (!me) return shell(<Login db={db} patch={patch} onLogin={setSessionId} L={L} />);
 
   const roleTags = (u) => (
@@ -978,10 +1081,13 @@ export default function App() {
     <div className="grid">
       <div className="stack">
         {can('announce') && (
-          <form className="card stack" onSubmit={(e) => {
+          <form className="card stack" onSubmit={async (e) => {
             e.preventDefault();
             if (!ann.title.trim()) return;
-            patch('announcements', (a) => [{ id: uid(), ...ann, author: me.name }, ...a]);
+            if (supabase) {
+              const { error } = await supabase.from('announcements').insert({ title: ann.title.trim(), body: ann.body.trim(), study_year: ann.year, author_name: me.name });
+              if (error) { console.error(error); return; }
+            }
             setAnn({ title: '', body: '', year: 'All Years' });
           }}>
             <h3><Megaphone size={15} /> {L('New announcement', 'إعلان جديد')}</h3>
@@ -995,7 +1101,7 @@ export default function App() {
           <div key={a.id} className="card stack">
             <div className="row between">
               <h3>{a.title}</h3>
-              {can('announce') && <button className="btn ghost" aria-label="Delete" onClick={() => patch('announcements', (all) => all.filter((x) => x.id !== a.id))}><Trash2 size={14} /></button>}
+              {can('announce') && <button className="btn ghost" aria-label="Delete" onClick={async () => { if (supabase) { const { error } = await supabase.from('announcements').delete().eq('id', a.id); if (error) console.error(error); } }}><Trash2 size={14} /></button>}
             </div>
             <p>{a.body}</p>
             <p className="muted">{a.author} • {a.year}</p>
@@ -1061,11 +1167,14 @@ export default function App() {
   const changePassword = async (e) => {
     e.preventDefault();
     if (pass.next.length < 6) return setPassNote(L('New password needs at least 6 characters.', 'كلمة المرور الجديدة 6 أحرف على الأقل.'));
-    if ((await hashPassword(me.email, pass.old)) !== me.hash) return setPassNote(L('Current password is wrong.', 'كلمة المرور الحالية خطأ.'));
-    const hash = await hashPassword(me.email, pass.next);
-    updateUser(me.id, () => ({ hash }));
-    setPass({ old: '', next: '' });
-    setPassNote(L('Password changed.', 'تم تغيير كلمة المرور.'));
+    try {
+      const { error } = await supabase.auth.updateUser({ password: pass.next });
+      if (error) throw error;
+      setPass({ old: '', next: '' });
+      setPassNote(L('Password changed.', 'تم تغيير كلمة المرور.'));
+    } catch (err) {
+      setPassNote(err?.message || L('Could not change password.', 'تعذر تغيير كلمة المرور.'));
+    }
   };
   const renderProfile = () => (
     <div className="grid">
@@ -1124,16 +1233,16 @@ export default function App() {
           {groups.map((g) => (
             <div key={g.id} className="row">
               <button className={`btn ${chatId === g.id ? '' : 'ghost'}`} style={{ flex: 1 }} onClick={() => setChatId(g.id)}># {g.name}</button>
-              {can('manageChat') && <button className="btn ghost" aria-label="Delete group" onClick={() => sure(`group-${g.id}`) && patch('groups', (all) => all.filter((x) => x.id !== g.id))}><Trash2 size={14} /></button>}
+              {(can('manageChat') || g.createdBy === me.id) && <button className="btn ghost" aria-label="Delete group" onClick={async () => { if (sure(`group-${g.id}`)) { const { error } = await supabase.from('study_groups').delete().eq('id', g.id); if (error) console.error(error); else if (chatId === g.id) setChatId('00000000-0000-4000-8000-000000000001'); } }}><Trash2 size={14} /></button>}
             </div>
           ))}
           {can('createGroups') && (
-            <form className="row" onSubmit={(e) => {
+            <form className="row" onSubmit={async (e) => {
               e.preventDefault();
               if (!group.name.trim()) return;
-              const g = { id: uid(), name: group.name.trim(), year: group.year };
-              patch('groups', (all) => [...all, g]);
-              setChatId(g.id);
+              const { data, error } = await supabase.from('study_groups').insert({ name: group.name.trim(), study_year: group.year, created_by: sessionId }).select().single();
+              if (error) { console.error(error); return; }
+              setChatId(data.id);
               setGroup({ name: '', year: 'All Years' });
             }}>
               <input className="field" placeholder={L('New group name', 'اسم مجموعة جديدة')} value={group.name} onChange={(e) => setGroup({ ...group, name: e.target.value })} />
@@ -1161,7 +1270,7 @@ export default function App() {
                   <div className="row between">
                     <p>{m.text}</p>
                     {(m.userId === me.id || (openGroup && can('manageChat'))) && (
-                      <button className="btn ghost" aria-label="Delete message" onClick={() => patch('messages', (all) => ({ ...all, [chatId]: all[chatId].filter((x) => x.id !== m.id) }))}><Trash2 size={12} /></button>
+                      <button className="btn ghost" aria-label="Delete message" onClick={async () => { const table = openGroup ? 'chat_messages' : 'direct_messages'; const { error } = await supabase.from(table).delete().eq('id', m.id); if (error) console.error(error); }}><Trash2 size={12} /></button>
                     )}
                   </div>
                 </div>
@@ -1169,11 +1278,16 @@ export default function App() {
             })}
           </div>
           {open && (
-            <form className="row" onSubmit={(e) => {
+            <form className="row" onSubmit={async (e) => {
               e.preventDefault();
               if (!msg.trim()) return;
-              const m = { id: uid(), userId: me.id, text: msg.trim(), time: hhmm };
-              patch('messages', (all) => ({ ...all, [chatId]: [...(all[chatId] || []), m] }));
+              if (openGroup) {
+                const { error } = await supabase.from('chat_messages').insert({ group_id: openGroup.id, user_id: sessionId, message: msg.trim() });
+                if (error) { console.error(error); return; }
+              } else if (openUser) {
+                const { error } = await supabase.from('direct_messages').insert({ sender_id: sessionId, recipient_id: openUser.id, message: msg.trim() });
+                if (error) { console.error(error); return; }
+              }
               setMsg('');
             }}>
               <input className="field" style={{ flex: 1 }} value={msg} placeholder={L('Message', 'اكتب رسالتك')} onChange={(e) => setMsg(e.target.value)} />

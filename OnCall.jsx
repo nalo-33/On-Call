@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
 import { supabase } from './supabaseClient.js';
 import {
-  Activity, MessageSquare, Timer, Trees, Brain, Trophy, FolderOpen, Shield, Megaphone,
+  Activity, MessageSquare, Timer, Trees, Brain, Trophy, FolderOpen, Shield, Megaphone, Sparkles,
   UserRound, LogOut, Sun, Moon, Play, Pause, RotateCcw, Send, Plus, Trash2, Download, Lock, Check, Clock,
 } from 'lucide-react';
 
@@ -10,7 +10,6 @@ const MANAGER_EMAIL = 'nalmh24.idris28@gmail.com';
 const YEARS = ['Year 1', 'Year 2', 'Year 3', 'Year 4', 'Year 5', 'Year 6', 'Internship'];
 const STORE_KEY = 'oncall-v2';
 const CATEGORIES = ['Summary', 'Lecture Slides', 'Practice Questions'];
-const GENERAL_QUIZ_CATEGORIES = ['Clinical Case Scenarios', 'Clinical Reasoning', 'Diagnosis & Differential Diagnosis', 'Pharmacology Cases', 'Pathology Cases', 'Anatomy & Physiology', 'Mixed Medical Questions', 'Emergency & Critical Care Cases', 'OSCE & Clinical Skills', 'High-Yield Essentials'];
 
 const PERMS = {
   announce: 'Post & delete announcements',
@@ -958,16 +957,16 @@ export default function App() {
   const [quizNo, setQuizNo] = useState(0);
   const [quizOpen, setQuizOpen] = useState(false);
   const [caseFilter, setCaseFilter] = useState('All');
-  const [quizSection, setQuizSection] = useState('year');
-  const [quizYear, setQuizYear] = useState('Year 1');
-  const [quizCategory, setQuizCategory] = useState('All');
-  const [bulkQuizText, setBulkQuizText] = useState('');
-  const [bulkQuizNote, setBulkQuizNote] = useState('');
   const [picked, setPicked] = useState(null);
   const [scope, setScope] = useState('year');
   const [forestFilter, setForestFilter] = useState('all');
   const [adminTab, setAdminTab] = useState('curriculum');
   const [adminYear, setAdminYear] = useState('Year 1');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiReply, setAiReply] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiDocument, setAiDocument] = useState('');
+  const [aiDocumentName, setAiDocumentName] = useState('');
 
   const signOut = async () => {
     resetTimer();
@@ -1399,59 +1398,31 @@ export default function App() {
 
   // ---------- quiz ----------
   const renderQuiz = () => {
-    const allQuizzes = Array.isArray(db.quizzes) ? db.quizzes : [];
-    // Render the bank navigation even when the quiz array is empty or the
-    // selected question index is stale. The old guard hid the new year tabs.
+    const q = db.quizzes[quizNo % db.quizzes.length];
+    if (!q) return <div className="card">{L('No cases yet.', 'لا توجد كيسات بعد.')}</div>;
+    const right = String(q.answer).trim().toUpperCase();
     if (!quizOpen) {
-      const sectionQuizzes = allQuizzes.map((item, index) => ({ item, index })).filter(({ item }) => {
-        if (quizSection === 'general') return item.quizType === 'general' || (!item.year && !item.quizType);
-        return item.quizType === 'year' && item.year === quizYear;
-      });
-      const subjects = ['All', ...new Set(sectionQuizzes.map(({ item }) => item.subject).filter(Boolean))];
-      const filteredQuizzes = sectionQuizzes.filter(({ item }) => {
-        if (quizSection === 'general') return quizCategory === 'All' || (item.generalCategory || 'Mixed Medical Questions') === quizCategory;
-        return caseFilter === 'All' || item.subject === caseFilter;
-      });
+      const subjects = ['All', ...new Set(db.quizzes.map((x) => x.subject))];
       return (
         <div className="stack">
           <div className="nav">
-            <button className={`chip ${quizSection === 'year' ? 'on' : ''}`} onClick={() => { setQuizSection('year'); setQuizCategory('All'); setQuizOpen(false); }}>{L('By year', 'حسب السنة')}</button>
-            <button className={`chip ${quizSection === 'general' ? 'on' : ''}`} onClick={() => { setQuizSection('general'); setCaseFilter('All'); setQuizOpen(false); }}>{L('General', 'عام')}</button>
+            {subjects.map((x) => <button key={x} className={`chip ${caseFilter === x ? 'on' : ''}`} onClick={() => setCaseFilter(x)}>{x === 'All' ? L('All', 'الكل') : x}</button>)}
           </div>
-          {quizSection === 'year' ? (
-            <div className="nav">
-              {YEARS.filter((year) => year !== 'Internship').map((year) => <button key={year} className={`chip ${quizYear === year ? 'on' : ''}`} onClick={() => { setQuizYear(year); setCaseFilter('All'); }}>{year}</button>)}
-            </div>
-          ) : (
-            <div className="nav">
-              {['All', ...GENERAL_QUIZ_CATEGORIES].map((name) => <button key={name} className={`chip ${quizCategory === name ? 'on' : ''}`} onClick={() => setQuizCategory(name)}>{name === 'All' ? L('All categories', 'كل التصنيفات') : name}</button>)}
-            </div>
-          )}
-          {quizSection === 'year' && <div className="nav">{subjects.map((name) => <button key={name} className={`chip ${caseFilter === name ? 'on' : ''}`} onClick={() => setCaseFilter(name)}>{name === 'All' ? L('All subjects', 'كل المواد') : name}</button>)}</div>}
-          {filteredQuizzes.length === 0 && <div className="card muted">{L('No quizzes in this section yet.', 'ما فيه اختبارات في هذا القسم حاليًا.')}</div>}
-          {filteredQuizzes.map(({ item, index }) => (
-            <button key={item.id} className="card tile line" onClick={() => { setQuizNo(index); setPicked(null); setQuizOpen(true); }}>
+          {db.quizzes.map((x, i) => (caseFilter === 'All' || x.subject === caseFilter) && (
+            <button key={x.id} className="card tile line" onClick={() => { setQuizNo(i); setPicked(null); setQuizOpen(true); }}>
               <span className="ico" style={{ color: '#4aa8e8' }}><Brain size={24} /></span>
-              <span className="grow"><strong dir="auto">{item.question}</strong><span className="muted">{quizSection === 'general' ? (item.generalCategory || 'Mixed Medical Questions') : `${item.year} • ${item.subject}`}</span></span>
-              <span className="pill" style={{ color: '#f5c451' }}>+{item.points}</span>
-              {me.answered.includes(item.id) && <span className="pill" style={{ color: '#1fbfa5' }}>{L('Solved', 'محلولة')}</span>}
+              <span className="grow"><strong dir="auto">{x.question}</strong><span className="muted">{x.subject}</span></span>
+              <span className="pill" style={{ color: '#f5c451' }}>+{x.points}</span>
+              {me.answered.includes(x.id) && <span className="pill" style={{ color: '#1fbfa5' }}>{L('Solved', 'محلولة')}</span>}
             </button>
           ))}
         </div>
       );
     }
-    const q = allQuizzes[quizNo];
-    if (!q) {
-      return <div className="card stack">
-        <p>{L('This question is no longer available.', 'هذا السؤال لم يعد متاحًا.')}</p>
-        <button className="btn ghost" onClick={() => setQuizOpen(false)}>{L('Back to questions', 'العودة للأسئلة')}</button>
-      </div>;
-    }
-    const right = String(q.answer || '').trim().toUpperCase();
     return (
       <div className="card stack">
         <button className="btn ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setQuizOpen(false)}>{L('All cases', 'كل الكيسات')}</button>
-        <div className="row between"><span className="tag">{q.subject || q.generalCategory || 'General'} • +{q.points}</span><span className="muted">{quizNo + 1} / {allQuizzes.length}</span></div>
+        <div className="row between"><span className="tag">{q.subject} • +{q.points}</span><span className="muted">{(quizNo % db.quizzes.length) + 1} / {db.quizzes.length}</span></div>
         <h3 dir="auto">{q.question}</h3>
         {lang !== 'EN' && q.questionAr && <p dir="rtl">{q.questionAr}</p>}
         {['A', 'B', 'C', 'D'].map((letter) => (
@@ -1459,12 +1430,19 @@ export default function App() {
             onClick={() => {
               if (picked) return;
               setPicked(letter);
-              if (letter === right && !me.answered.includes(q.id)) updateUser(me.id, (u) => ({ points: u.points + q.points, answered: [...u.answered, q.id] }));
+              if (letter === right && !me.answered.includes(q.id)) {
+                updateUser(me.id, (u) => ({ points: u.points + q.points, answered: [...u.answered, q.id] }));
+              }
             }}>
             {letter}. {q[letter.toLowerCase()]}
           </button>
         ))}
-        {picked && <><p>{picked === right ? '✅' : '❌'} {q.explanation}</p><button className="btn" onClick={() => { setPicked(null); setQuizOpen(false); }}>{L('Back to questions', 'العودة للأسئلة')}</button></>}
+        {picked && (
+          <>
+            <p>{picked === right ? '✅' : '❌'} {q.explanation}</p>
+            <button className="btn" onClick={() => { setPicked(null); setQuizNo((quizNo + 1) % db.quizzes.length); }}>{L('Next case', 'الكيسة التالية')}</button>
+          </>
+        )}
       </div>
     );
   };
@@ -1572,6 +1550,7 @@ export default function App() {
     isManager && ['roles', 'Roles'],
     isManager && ['content', 'Content'],
     isManager && ['app', 'App, Trees & Prayer'],
+    isManager && ['ai', 'OnCall AI'],
   ].filter(Boolean);
 
   const renderAdmin = () => {
@@ -1614,28 +1593,33 @@ export default function App() {
         )}
 
         {section === 'quiz' && (
+          <ListEditor title="Cases" items={db.quizzes} onChange={(v) => patch('quizzes', v)}
+            blank={{ subject: '', question: '', questionAr: '', a: '', b: '', c: '', d: '', answer: 'A', explanation: '', points: 25 }}
+            fields={[['subject', 'Subject'], ['question', 'Question'], ['questionAr', 'Arabic question'], ['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D'], ['answer', 'Correct (A-D)'], ['explanation', 'Explanation'], ['points', 'Points', 'number']]} />
+        )}
+
+        {section === 'ai' && isManager && (
           <div className="stack">
-            <ListEditor title="Cases" items={db.quizzes} onChange={(v) => patch('quizzes', v)}
-              blank={{ quizType: 'year', year: adminYear, generalCategory: 'Clinical Case Scenarios', subject: '', question: '', questionAr: '', a: '', b: '', c: '', d: '', answer: 'A', explanation: '', points: 25 }}
-              fields={[[ 'quizType', 'Type'], ['year', 'Year'], ['subject', 'Subject'], ['generalCategory', 'General category'], ['question', 'Question'], ['questionAr', 'Arabic question'], ['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D'], ['answer', 'Correct (A-D)'], ['explanation', 'Explanation'], ['points', 'Points', 'number']]} />
             <div className="card stack">
-              <h3>Bulk add questions</h3>
-              <p className="muted">Paste a JSON array. Each question needs question, a, b, c, d and answer. Optional: subject, year, quizType, generalCategory, explanation, points, questionAr.</p>
-              <textarea className="field" rows={7} value={bulkQuizText} onChange={(e) => { setBulkQuizText(e.target.value); setBulkQuizNote(''); }} placeholder={'[\n  {"quizType":"year","year":"Year 4","subject":"Cardiology","question":"...","a":"...","b":"...","c":"...","d":"...","answer":"B","explanation":"..."}\n]'} />
-              {bulkQuizNote && <p className="muted">{bulkQuizNote}</p>}
-              <button className="btn" onClick={() => {
+              <div className="row" style={{ alignItems: 'center' }}><Sparkles size={22} style={{ color: '#4AA8E8' }} /><div><h3>OnCall AI Admin Assistant</h3><p className="muted">مساعد الأدمن لإعداد الأسئلة ومراجعتها وتنظيم المحتوى.</p></div></div>
+              <p className="muted">ارفع ملف TXT أو MD أو CSV، أو اكتب طلبك مباشرة. الذكاء الاصطناعي يقترح التعديلات فقط؛ لن ينشر أو يحذف أو يغيّر بيانات الموقع دون موافقتك.</p>
+              <label className="muted">Upload a question file (TXT / MD / CSV)
+                <input className="field" type="file" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; setAiDocument(await f.text()); setAiDocumentName(f.name); setAiReply(`تم تحميل ${f.name}. اكتب المطلوب من المساعد.`); }} />
+              </label>
+              {aiDocumentName && <p className="tag">{aiDocumentName} • {aiDocument.length.toLocaleString()} characters</p>}
+              <textarea className="field" rows={4} value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)} placeholder="مثلاً: حوّل الأسئلة إلى MCQs، راجع الإجابات، واكتشف الأسئلة المكررة..." />
+              <button className="btn" disabled={aiBusy || (!aiPrompt.trim() && !aiDocument)} onClick={async () => {
+                if (!supabase) { setAiReply('Supabase is not configured.'); return; }
+                setAiBusy(true); setAiReply('جاري تجهيز الرد...');
                 try {
-                  const parsed = JSON.parse(bulkQuizText);
-                  if (!Array.isArray(parsed) || !parsed.length) throw new Error('Paste a non-empty JSON array.');
-                  const valid = parsed.map((item) => {
-                    if (!item.question || !item.a || !item.b || !item.c || !item.d || !['A','B','C','D'].includes(String(item.answer || '').toUpperCase())) throw new Error('Every item needs question, options A-D and a valid answer.');
-                    return { id: uid(), points: 25, quizType: 'year', year: adminYear, subject: '', ...item, answer: String(item.answer).toUpperCase() };
-                  });
-                  patch('quizzes', (items) => [...items, ...valid]);
-                  setBulkQuizText(''); setBulkQuizNote(`${valid.length} questions added.`);
-                } catch (error) { setBulkQuizNote(error.message || 'Invalid JSON.'); }
-              }}>Add questions</button>
+                  const { data, error } = await supabase.functions.invoke('oncall-ai-admin', { body: { message: aiPrompt.trim(), documentText: aiDocument, documentName: aiDocumentName } });
+                  if (error) throw error;
+                  setAiReply(data?.reply || data?.text || 'وصل رد فارغ من خدمة الذكاء الاصطناعي.');
+                } catch (err) { setAiReply(`تعذر الاتصال بخدمة OnCall AI: ${err?.message || 'Unknown error'}. تأكد من نشر Edge Function باسم oncall-ai-admin وإضافة مفتاح AI في Supabase Secrets.`); }
+                finally { setAiBusy(false); }
+              }}><Sparkles size={15} /> {aiBusy ? 'Working…' : 'Ask OnCall AI'}</button>
             </div>
+            {aiReply && <div className="card stack"><h3>AI response</h3><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit', margin: 0 }}>{aiReply}</pre></div>}
           </div>
         )}
 

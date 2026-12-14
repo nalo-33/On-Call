@@ -2,18 +2,13 @@
   "name": "oncall",
   "private": true,
   "type": "module",
-  "scripts": {
-    "dev": "vite",
-    "build": "vite build"
-  },
+  "scripts": { "dev": "vite", "build": "vite build" },
   "dependencies": {
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "lucide-react": "0.383.0",
-    "@supabase/supabase-js": "^2.57.0"
+    "@supabase/supabase-js": "^2.57.0",
+    "pdfjs-dist": "^4.10.38"
   },
-  "devDependencies": {
-    "vite": "5.4.11",
-    "@vitejs/plugin-react": "4.3.4"
-  }
+  "devDependencies": { "vite": "5.4.11", "@vitejs/plugin-react": "4.3.4" }
 }

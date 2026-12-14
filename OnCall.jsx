@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
 import { supabase } from './supabaseClient.js';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 import {
   Activity, MessageSquare, Timer, Trees, Brain, Trophy, FolderOpen, Shield, Megaphone, Sparkles,
   UserRound, LogOut, Sun, Moon, Play, Pause, RotateCcw, Send, Plus, Trash2, Download, Lock, Check, Clock,
@@ -1602,9 +1605,35 @@ export default function App() {
           <div className="stack">
             <div className="card stack">
               <div className="row" style={{ alignItems: 'center' }}><Sparkles size={22} style={{ color: '#4AA8E8' }} /><div><h3>OnCall AI Admin Assistant</h3><p className="muted">مساعد الأدمن لإعداد الأسئلة ومراجعتها وتنظيم المحتوى.</p></div></div>
-              <p className="muted">ارفع ملف TXT أو MD أو CSV، أو اكتب طلبك مباشرة. الذكاء الاصطناعي يقترح التعديلات فقط؛ لن ينشر أو يحذف أو يغيّر بيانات الموقع دون موافقتك.</p>
-              <label className="muted">Upload a question file (TXT / MD / CSV)
-                <input className="field" type="file" accept=".txt,.md,.csv,text/plain,text/markdown,text/csv" onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; setAiDocument(await f.text()); setAiDocumentName(f.name); setAiReply(`تم تحميل ${f.name}. اكتب المطلوب من المساعد.`); }} />
+              <p className="muted">ارفع ملف PDF أو TXT أو MD أو CSV، أو اكتب طلبك مباشرة. الذكاء الاصطناعي يقترح التعديلات فقط؛ لن ينشر أو يحذف أو يغيّر بيانات الموقع دون موافقتك.</p>
+              <label className="muted">Upload a question file (PDF / TXT / MD / CSV)
+                <input className="field" type="file" accept=".pdf,.txt,.md,.csv,application/pdf,text/plain,text/markdown,text/csv" onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  setAiDocument(''); setAiDocumentName('');
+                  if (f.size > 15 * 1024 * 1024) { setAiReply('حجم الملف أكبر من 15 MB. اختاري ملفًا أصغر.'); e.target.value = ''; return; }
+                  try {
+                    let extracted = '';
+                    if (f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf') {
+                      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
+                      const pages = [];
+                      for (let pageNo = 1; pageNo <= pdf.numPages; pageNo += 1) {
+                        const page = await pdf.getPage(pageNo);
+                        const content = await page.getTextContent();
+                        pages.push(content.items.map((item) => item.str || '').join(' '));
+                        if (pages.join('\n').length > 120000) break;
+                      }
+                      extracted = pages.join('\n\n').slice(0, 120000);
+                      if (!extracted.trim()) throw new Error('لم أستطع استخراج نص من هذا الـPDF. إذا كان ممسوحًا ضوئيًا كصور، نحتاج OCR.');
+                    } else {
+                      extracted = await f.text();
+                    }
+                    setAiDocument(extracted); setAiDocumentName(f.name);
+                    setAiReply(`تم استخراج النص من ${f.name} بنجاح. اكتب المطلوب من المساعد.`);
+                  } catch (err) {
+                    setAiReply(`تعذر قراءة الملف: ${err?.message || 'Unknown error'}`);
+                  }
+                }} />
               </label>
               {aiDocumentName && <p className="tag">{aiDocumentName} • {aiDocument.length.toLocaleString()} characters</p>}
               <textarea className="field" rows={4} value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)} placeholder="مثلاً: حوّل الأسئلة إلى MCQs، راجع الإجابات، واكتشف الأسئلة المكررة..." />

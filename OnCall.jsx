@@ -1550,7 +1550,7 @@ export default function App() {
     isManager && ['roles', 'Roles'],
     isManager && ['content', 'Content'],
     isManager && ['app', 'App, Trees & Prayer'],
-    isManager && ['ai', 'OnCall AI'],
+    canEditAny && ['ai', 'OnCall AI'],
   ].filter(Boolean);
 
   const renderAdmin = () => {
@@ -1598,7 +1598,7 @@ export default function App() {
             fields={[['subject', 'Subject'], ['question', 'Question'], ['questionAr', 'Arabic question'], ['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D'], ['answer', 'Correct (A-D)'], ['explanation', 'Explanation'], ['points', 'Points', 'number']]} />
         )}
 
-        {section === 'ai' && isManager && (
+        {section === 'ai' && canEditAny && (
           <div className="stack">
             <div className="card stack">
               <div className="row" style={{ alignItems: 'center' }}><Sparkles size={22} style={{ color: '#4AA8E8' }} /><div><h3>OnCall AI Admin Assistant</h3><p className="muted">مساعد الأدمن لإعداد الأسئلة ومراجعتها وتنظيم المحتوى.</p></div></div>

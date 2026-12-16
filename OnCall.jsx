@@ -47,8 +47,8 @@ const seedCurriculum = () =>
       y === 'Internship'
         ? [{ id: uid(), name: 'Rotations', subjects: ['Internal Medicine', 'Surgery', 'Pediatrics', 'OB/GYN', 'Emergency'] }]
         : [
-            { id: uid(), name: 'Block 1', subjects: ['Subject 1', 'Subject 2'] },
-            { id: uid(), name: 'Block 2', subjects: ['Subject 1', 'Subject 2'] },
+            { id: uid(), name: 'Block 1', semester: 'Semester 1', subjects: ['Subject 1', 'Subject 2'] },
+            { id: uid(), name: 'Block 2', semester: 'Semester 2', subjects: ['Subject 1', 'Subject 2'] },
           ],
     ])
   );
@@ -768,7 +768,7 @@ export default function App() {
       const profileUser = {
         id: data.id, name: data.display_name || authUser.email?.split('@')[0] || 'Student', email: authUser.email,
         year: data.study_year || 'Year 1', cityId: data.city_id || 'riyadh', petId: data.pet_id || 'cat',
-        petName: data.pet_name || '', food: data.food ?? 2, water: data.water ?? 3, roleIds: [],
+        petName: data.pet_name || '', food: data.food ?? 2, water: data.water ?? 3, roleIds: data.role_ids || [],
         points: data.points ?? 0, minutes: data.study_minutes ?? 0, trees: data.trees || [],
         answered: data.answered || [], treeId: data.tree_id || 'sakura', landId: data.land_id || 'meadow',
         ownedTrees: data.owned_trees || [], ownedLands: data.owned_lands || [], banned: false,
@@ -789,12 +789,14 @@ export default function App() {
     if (!supabase || !sessionId) return;
     let alive = true;
     const loadShared = async () => {
-      const [groupsRes, announcementsRes, messagesRes, directRes, profilesRes] = await Promise.all([
+      const [groupsRes, announcementsRes, messagesRes, directRes, profilesRes, contentRes, filesRes] = await Promise.all([
         supabase.from('study_groups').select('*').order('created_at', { ascending: true }),
         supabase.from('announcements').select('*').order('created_at', { ascending: false }),
         supabase.from('chat_messages').select('*').order('created_at', { ascending: true }).limit(500),
         supabase.from('direct_messages').select('*').order('created_at', { ascending: true }).limit(500),
-        supabase.from('profiles').select('id,display_name,study_year,city_id,points,study_minutes,pet_id,pet_name,food,water,tree_id,land_id,answered,trees,owned_trees,owned_lands'),
+        supabase.from('profiles').select('id,display_name,study_year,city_id,points,study_minutes,pet_id,pet_name,food,water,tree_id,land_id,answered,trees,owned_trees,owned_lands,role_ids'),
+        supabase.from('app_content').select('content').eq('content_key', 'main').maybeSingle(),
+        supabase.from('shared_files').select('*').order('created_at', { ascending: false }),
       ]);
       if (!alive) return;
       if (groupsRes.error) console.error('Groups load failed:', groupsRes.error);
@@ -802,10 +804,12 @@ export default function App() {
       if (messagesRes.error) console.error('Messages load failed:', messagesRes.error);
       if (directRes.error) console.error('Direct messages load failed:', directRes.error);
       if (profilesRes.error) console.error('Profiles load failed:', profilesRes.error);
+      if (contentRes.error) console.error('Shared content load failed:', contentRes.error);
+      if (filesRes.error) console.error('Shared files load failed:', filesRes.error);
       setDb((current) => {
         const users = (profilesRes.data || []).map((x) => {
           const old = current.users.find((u) => u.id === x.id) || {};
-          return { ...old, id: x.id, name: x.display_name || old.name || 'Student', email: old.email || '', year: x.study_year || 'Year 1', cityId: x.city_id || 'riyadh', points: x.points || 0, minutes: x.study_minutes || 0, petId: x.pet_id || 'cat', petName: x.pet_name || '', food: x.food ?? 2, water: x.water ?? 3, treeId: x.tree_id || 'sakura', landId: x.land_id || 'meadow', answered: x.answered || [], trees: x.trees || [], ownedTrees: x.owned_trees || [], ownedLands: x.owned_lands || [], roleIds: old.roleIds || [], banned: false };
+          return { ...old, id: x.id, name: x.display_name || old.name || 'Student', email: old.email || '', year: x.study_year || 'Year 1', cityId: x.city_id || 'riyadh', points: x.points || 0, minutes: x.study_minutes || 0, petId: x.pet_id || 'cat', petName: x.pet_name || '', food: x.food ?? 2, water: x.water ?? 3, treeId: x.tree_id || 'sakura', landId: x.land_id || 'meadow', answered: x.answered || [], trees: x.trees || [], ownedTrees: x.owned_trees || [], ownedLands: x.owned_lands || [], roleIds: x.role_ids || old.roleIds || [], banned: false };
         });
         const groups = (groupsRes.data || []).map((g) => ({ id: g.id, name: g.name, year: g.study_year || 'All Years', createdBy: g.created_by }));
         const announcements = (announcementsRes.data || []).map((a) => ({ id: a.id, title: a.title, body: a.body, year: a.study_year || 'All Years', author: a.author_name || 'Manager' }));
@@ -819,7 +823,9 @@ export default function App() {
           const item = { id: m.id, userId: m.sender_id, text: m.message, time: new Date(m.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Riyadh' }) };
           (messages[dmKey] ||= []).push(item);
         }
-        return { ...current, users, groups, announcements, messages };
+        const shared = contentRes.data?.content || {};
+        const files = (filesRes.data || []).map((f) => ({ id: f.id, title: f.title, subject: f.subject, category: f.category, year: f.study_year, by: f.by_name, byId: f.by_id, fileName: f.file_name, storagePath: f.storage_path, link: f.external_link }));
+        return { ...current, ...shared, users, groups, announcements, messages, files };
       });
     };
     loadShared();
@@ -829,11 +835,22 @@ export default function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'study_groups' }, loadShared)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, loadShared)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, loadShared)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_content' }, loadShared)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shared_files' }, loadShared)
       .subscribe();
     return () => { alive = false; supabase.removeChannel(channel); };
   }, [sessionId]);
 
   const patch = (key, fn) => setDb((d) => ({ ...d, [key]: typeof fn === 'function' ? fn(d[key]) : fn }));
+  const [contentSaveState, setContentSaveState] = useState('');
+  const saveSharedContent = async () => {
+    if (!supabase || !sessionId || !isManager) return setContentSaveState('تعذر الحفظ: صلاحية المدير أو الاتصال غير متوفر.');
+    setContentSaveState('جاري الحفظ...');
+    const payload = { curriculum: db.curriculum, quizzes: db.quizzes, roles: db.roles, settings: db.settings };
+    const { error } = await supabase.from('app_content').upsert({ content_key: 'main', content: payload, updated_by: sessionId, updated_at: new Date().toISOString() }, { onConflict: 'content_key' });
+    if (error) { console.error('Shared content save failed:', error); setContentSaveState(`فشل الحفظ: ${error.message}`); return; }
+    setContentSaveState('تم حفظ التعديلات ومشاركتها مع الجميع ✓');
+  };
   const L = (en, ar) => (lang === 'EN' ? en : ar);
 
   const me = db.users.find((u) => u.id === sessionId && !u.banned);
@@ -844,7 +861,7 @@ export default function App() {
     if (!currentUser) return;
     const updated = { ...currentUser, ...fn(currentUser) };
     patch('users', (users) => users.map((u) => (u.id === id ? updated : u)));
-    if (supabase && id === sessionId) {
+    if (supabase && (id === sessionId || isManager)) {
       const updatedAt = new Date().toISOString();
       const profile = {
         display_name: updated.name, study_year: updated.year, city_id: updated.cityId,
@@ -854,12 +871,15 @@ export default function App() {
         answered: updated.answered || [], trees: updated.trees || [],
         owned_trees: updated.ownedTrees || [], owned_lands: updated.ownedLands || [], updated_at: updatedAt,
       };
+      if (isManager) profile.role_ids = updated.roleIds || [];
       supabase.from('profiles').update(profile).eq('id', id).then(({ error }) => {
         if (error) console.error('Profile save failed:', error);
       });
-      supabase.from('study_stats').upsert({ user_id: id, points: profile.points, study_minutes: profile.study_minutes, updated_at: updatedAt }).then(({ error }) => {
-        if (error) console.error('Study stats save failed:', error);
-      });
+      if (id === sessionId) {
+        supabase.from('study_stats').upsert({ user_id: id, points: profile.points, study_minutes: profile.study_minutes, updated_at: updatedAt }).then(({ error }) => {
+          if (error) console.error('Study stats save failed:', error);
+        });
+      }
     }
   };
 
@@ -960,11 +980,16 @@ export default function App() {
   const [quizNo, setQuizNo] = useState(0);
   const [quizOpen, setQuizOpen] = useState(false);
   const [caseFilter, setCaseFilter] = useState('All');
+  const [quizYearFilter, setQuizYearFilter] = useState('All');
+  const [quizSemesterFilter, setQuizSemesterFilter] = useState('All');
+  const [quizBlockFilter, setQuizBlockFilter] = useState('All');
   const [picked, setPicked] = useState(null);
   const [scope, setScope] = useState('year');
   const [forestFilter, setForestFilter] = useState('all');
   const [adminTab, setAdminTab] = useState('curriculum');
   const [adminYear, setAdminYear] = useState('Year 1');
+  const [adminSemester, setAdminSemester] = useState('Semester 1');
+  const [homeSemester, setHomeSemester] = useState('Semester 1');
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiReply, setAiReply] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
@@ -1128,7 +1153,8 @@ export default function App() {
       </div>
       <div className="card stack">
         <h3>{L(`My blocks — ${me.year}`, `بلوكاتي — ${me.year}`)}</h3>
-        {myBlocks.map((b) => (
+        <div className="nav">{['Semester 1', 'Semester 2'].map((sem) => <button key={sem} className={`chip ${homeSemester === sem ? 'on' : ''}`} onClick={() => setHomeSemester(sem)}>{sem}</button>)}</div>
+        {(myBlocks.filter((b) => (b.semester || 'Semester 1') === homeSemester)).map((b) => (
           <div key={b.id} className="item">
             <strong>{b.name}</strong>
             <p className="muted">{b.subjects.join(' • ') || L('No subjects yet', 'لا توجد مواد بعد')}</p>
@@ -1405,16 +1431,31 @@ export default function App() {
     if (!q) return <div className="card">{L('No cases yet.', 'لا توجد كيسات بعد.')}</div>;
     const right = String(q.answer).trim().toUpperCase();
     if (!quizOpen) {
-      const subjects = ['All', ...new Set(db.quizzes.map((x) => x.subject))];
+      const quizYears = ['All', ...YEARS.filter((y) => db.quizzes.some((q) => q.year === y))];
+      const quizSemesters = ['All', 'Semester 1', 'Semester 2'];
+      const availableBlocks = ['All', ...new Set(db.quizzes.filter((q) => (quizYearFilter === 'All' || q.year === quizYearFilter) && (quizSemesterFilter === 'All' || !q.semester || q.semester === quizSemesterFilter)).map((q) => q.block).filter(Boolean))];
+      const subjects = ['All', ...new Set(db.quizzes.filter((q) => (quizYearFilter === 'All' || !q.year || q.year === quizYearFilter) && (quizSemesterFilter === 'All' || !q.semester || q.semester === quizSemesterFilter) && (quizBlockFilter === 'All' || !q.block || q.block === quizBlockFilter)).map((x) => x.subject).filter(Boolean))];
+      const visibleQuizzes = db.quizzes.map((q, i) => ({ q, i })).filter(({ q }) =>
+        (quizYearFilter === 'All' || !q.year || q.year === quizYearFilter) &&
+        (quizSemesterFilter === 'All' || !q.semester || q.semester === quizSemesterFilter) &&
+        (quizBlockFilter === 'All' || !q.block || q.block === quizBlockFilter) &&
+        (caseFilter === 'All' || q.subject === caseFilter));
       return (
         <div className="stack">
-          <div className="nav">
-            {subjects.map((x) => <button key={x} className={`chip ${caseFilter === x ? 'on' : ''}`} onClick={() => setCaseFilter(x)}>{x === 'All' ? L('All', 'الكل') : x}</button>)}
+          <div className="card stack">
+            <strong>{L('Choose your year', 'اختاري السنة')}</strong>
+            <div className="nav">{quizYears.map((x) => <button key={x} className={`chip ${quizYearFilter === x ? 'on' : ''}`} onClick={() => { setQuizYearFilter(x); setQuizBlockFilter('All'); setCaseFilter('All'); }}>{x === 'All' ? L('All years', 'كل السنوات') : x}</button>)}</div>
+            <strong>{L('Semester', 'السمستر')}</strong>
+            <div className="nav">{quizSemesters.map((x) => <button key={x} className={`chip ${quizSemesterFilter === x ? 'on' : ''}`} onClick={() => { setQuizSemesterFilter(x); setQuizBlockFilter('All'); setCaseFilter('All'); }}>{x === 'All' ? L('Both semesters', 'كل السمسترات') : x}</button>)}</div>
+            <strong>{L('Block', 'البلوك')}</strong>
+            <div className="nav">{availableBlocks.map((x) => <button key={x} className={`chip ${quizBlockFilter === x ? 'on' : ''}`} onClick={() => { setQuizBlockFilter(x); setCaseFilter('All'); }}>{x === 'All' ? L('All blocks', 'كل البلوكات') : x}</button>)}</div>
+            <strong>{L('Subject', 'المادة')}</strong>
+            <div className="nav">{subjects.map((x) => <button key={x} className={`chip ${caseFilter === x ? 'on' : ''}`} onClick={() => setCaseFilter(x)}>{x === 'All' ? L('All subjects', 'كل المواد') : x}</button>)}</div>
           </div>
-          {db.quizzes.map((x, i) => (caseFilter === 'All' || x.subject === caseFilter) && (
+          {visibleQuizzes.map(({ q: x, i }) => (
             <button key={x.id} className="card tile line" onClick={() => { setQuizNo(i); setPicked(null); setQuizOpen(true); }}>
               <span className="ico" style={{ color: '#4aa8e8' }}><Brain size={24} /></span>
-              <span className="grow"><strong dir="auto">{x.question}</strong><span className="muted">{x.subject}</span></span>
+              <span className="grow"><strong dir="auto">{x.question}</strong><span className="muted">{[x.year, x.semester, x.block, x.subject].filter(Boolean).join(' • ')}</span></span>
               <span className="pill" style={{ color: '#f5c451' }}>+{x.points}</span>
               {me.answered.includes(x.id) && <span className="pill" style={{ color: '#1fbfa5' }}>{L('Solved', 'محلولة')}</span>}
             </button>
@@ -1472,36 +1513,43 @@ export default function App() {
     e.preventDefault();
     const link = /^https?:\/\//.test(file.link) ? file.link : '';
     if (!file.title.trim() || (!upload && !link)) return setFileNote(L('Add a title, then choose a file or paste a link.', 'اكتب العنوان، ثم اختر ملفاً أو الصق رابطاً.'));
+    if (!supabase || !sessionId) return setFileNote('سجّلي الدخول أولاً لحفظ الملفات ومشاركتها.');
     if (upload && upload.size > MAX_FILE_MB * 1048576) return setFileNote(L(`The file is larger than ${MAX_FILE_MB} MB.`, `حجم الملف أكبر من ${MAX_FILE_MB} ميجا.`));
     const id = uid();
+    let storagePath = '';
     if (upload) {
-      try {
-        await fileStore('readwrite', (store) => store.put(upload, id));
-      } catch {
-        return setFileNote(L('This browser could not save the file. Free some space or use a link.', 'المتصفح ما قدر يحفظ الملف. وفر مساحة أو استخدم رابطاً.'));
-      }
+      storagePath = `${sessionId}/${id}_${upload.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const { error: uploadError } = await supabase.storage.from('oncall-files').upload(storagePath, upload, { upsert: false, contentType: upload.type || undefined });
+      if (uploadError) return setFileNote(`فشل رفع الملف: ${uploadError.message}. تأكدي من تشغيل ملف إعدادات الحفظ في Supabase.`);
     }
-    patch('files', (all) => [{ id, ...file, link, fileName: upload?.name || '', subject: file.subject || chosenSubject, year: me.year, by: me.name, byId: me.id }, ...all]);
+    const record = { id, title: file.title.trim(), subject: file.subject || chosenSubject, category: file.category, study_year: me.year, by_name: me.name, by_id: me.id, file_name: upload?.name || '', storage_path: storagePath, external_link: link };
+    const { error } = await supabase.from('shared_files').insert(record);
+    if (error) {
+      if (storagePath) await supabase.storage.from('oncall-files').remove([storagePath]);
+      return setFileNote(`تعذر حفظ بيانات الملف: ${error.message}`);
+    }
+    patch('files', (all) => [{ id, title: record.title, subject: record.subject, category: record.category, year: record.study_year, by: record.by_name, byId: record.by_id, fileName: record.file_name, storagePath, link }, ...all]);
     updateUser(me.id, (u) => ({ points: u.points + 20 }));
     setFile({ title: '', link: '', subject: '', category: 'Summary' });
-    setUpload(null);
-    setFileInputKey((k) => k + 1);
-    setFileNote(L('File added.', 'تمت إضافة الملف.'));
+    setUpload(null); setFileInputKey((k) => k + 1);
+    setFileNote(L('File added and shared with everyone.', 'تم رفع الملف وحفظه ومشاركته مع الجميع.'));
   };
   const download = async (f) => {
     setFileNote('');
-    try {
-      const blob = await fileStore('readonly', (store) => store.get(f.id));
-      if (!blob) return setFileNote(L('This file is saved on another device only.', 'هذا الملف محفوظ في جهاز آخر فقط.'));
-      await saveToDevice(f.fileName, blob);
-    } catch (err) {
-      if (err?.code !== 'declined') setFileNote(L('Could not download the file here.', 'تعذر تنزيل الملف هنا.'));
-    }
+    if (!f.storagePath) return;
+    const { data, error } = await supabase.storage.from('oncall-files').createSignedUrl(f.storagePath, 60);
+    if (error || !data?.signedUrl) return setFileNote(`تعذر تجهيز رابط الملف: ${error?.message || 'Unknown error'}`);
+    const anchor = document.createElement('a'); anchor.href = data.signedUrl; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; document.body.appendChild(anchor); anchor.click(); anchor.remove();
   };
-  const removeFile = (f) => {
+  const removeFile = async (f) => {
     if (!sure(`file-${f.id}`)) return;
+    const { error } = await supabase.from('shared_files').delete().eq('id', f.id);
+    if (error) return setFileNote(`تعذر حذف الملف: ${error.message}`);
+    if (f.storagePath) {
+      const { error: storageError } = await supabase.storage.from('oncall-files').remove([f.storagePath]);
+      if (storageError) console.error('Storage file delete failed:', storageError);
+    }
     patch('files', (all) => all.filter((x) => x.id !== f.id));
-    if (f.fileName) fileStore('readwrite', (store) => store.delete(f.id)).catch(() => {});
   };
   const renderVault = () => (
     <div className="grid">
@@ -1558,28 +1606,32 @@ export default function App() {
 
   const renderAdmin = () => {
     const section = adminTabs.some(([k]) => k === adminTab) ? adminTab : adminTabs[0]?.[0];
-    const blocks = db.curriculum[adminYear] || [];
+    const blocks = (db.curriculum[adminYear] || []).filter((b) => (b.semester || 'Semester 1') === adminSemester);
     const setBlocks = (fn) => patch('curriculum', (c) => ({ ...c, [adminYear]: fn(c[adminYear] || []) }));
     const setBlock = (id, change) => setBlocks((all) => all.map((b) => (b.id === id ? { ...b, ...change(b) } : b)));
     return (
       <div className="stack">
         <div className="row">
           {adminTabs.map(([k, label]) => <button key={k} className={`btn ${section === k ? '' : 'ghost'}`} onClick={() => setAdminTab(k)}>{label}</button>)}
+          {isManager && <button className="btn" onClick={saveSharedContent}>حفظ ومزامنة</button>}
         </div>
 
+        {isManager && contentSaveState && <p className="muted" role="status">{contentSaveState}</p>}
         {section === 'curriculum' && (
           <div className="stack">
             <div className="row">
               <select className="field" style={{ maxWidth: 220 }} value={adminYear} onChange={(e) => setAdminYear(e.target.value)}>
                 {YEARS.map((y) => <option key={y}>{y}</option>)}
               </select>
-              <button className="btn" onClick={() => setBlocks((all) => [...all, { id: uid(), name: 'New block', subjects: [] }])}><Plus size={14} /> Add block</button>
+              <div className="nav">{['Semester 1', 'Semester 2'].map((sem) => <button key={sem} className={`chip ${adminSemester === sem ? 'on' : ''}`} onClick={() => setAdminSemester(sem)}>{sem}</button>)}</div>
+              <button className="btn" onClick={() => setBlocks((all) => [...all, { id: uid(), name: 'New block', semester: adminSemester, subjects: [] }])}><Plus size={14} /> Add block</button>
             </div>
             <div className="grid">
               {blocks.map((b) => (
                 <div key={b.id} className="card stack">
                   <div className="row">
                     <input className="field" style={{ flex: 1, fontWeight: 800 }} value={b.name} onChange={(e) => setBlock(b.id, () => ({ name: e.target.value }))} />
+                    <select className="field" style={{ maxWidth: 145 }} value={b.semester || 'Semester 1'} onChange={(e) => setBlock(b.id, () => ({ semester: e.target.value }))}><option>Semester 1</option><option>Semester 2</option></select>
                     <button className="btn danger" aria-label="Delete block" onClick={() => sure(`block-${b.id}`) && setBlocks((all) => all.filter((x) => x.id !== b.id))}><Trash2 size={14} /></button>
                   </div>
                   {b.subjects.map((s, i) => (
@@ -1597,8 +1649,8 @@ export default function App() {
 
         {section === 'quiz' && (
           <ListEditor title="Cases" items={db.quizzes} onChange={(v) => patch('quizzes', v)}
-            blank={{ subject: '', question: '', questionAr: '', a: '', b: '', c: '', d: '', answer: 'A', explanation: '', points: 25 }}
-            fields={[['subject', 'Subject'], ['question', 'Question'], ['questionAr', 'Arabic question'], ['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D'], ['answer', 'Correct (A-D)'], ['explanation', 'Explanation'], ['points', 'Points', 'number']]} />
+            blank={{ year: adminYear, semester: adminSemester, block: '', subject: '', question: '', questionAr: '', a: '', b: '', c: '', d: '', answer: 'A', explanation: '', points: 25 }}
+            fields={[['year', 'Year'], ['semester', 'Semester'], ['block', 'Block'], ['subject', 'Subject'], ['question', 'Question'], ['questionAr', 'Arabic question'], ['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D'], ['answer', 'Correct (A-D)'], ['explanation', 'Explanation'], ['points', 'Points', 'number']]} />
         )}
 
         {section === 'ai' && canEditAny && (
